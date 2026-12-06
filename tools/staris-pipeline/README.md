@@ -98,6 +98,25 @@ python3 staris_run.py --source hats --coarse --deep --upload --prefix auto \
 
 Memory tests (`test_hats_memory.py`, 220 fake partitions with real payload sizes): pass 1 RSS grew 268.7 MB over 220 partitions with at most 4 cleaned partitions alive at once (keeping all would be about 3.2 GB, estimate); a RAM stop in pass 1 happened after 4 downloads and the resume gave identical thresholds; pass 2 RSS grew 12.5 MB over 220 partitions; a pass-2 stop happened after 4 downloads and the resume gave identical shards.
 
+## Gaia DR4 disc filter (mw_disc_filter.py, Layer 1 PR-1)
+
+Offline data-engineering tooling that streams column-pruned Gaia DR4 HATS
+Parquet partitions over HTTP range requests and applies the Layer-1 disc cuts
+(`parallax_over_error > 5`, `ruwe < 1.4`, `|z| < 1 kpc` in heliocentric
+Galactic `xyz` kpc). It reports counts only and writes no data; no parallax
+zero-point (`tentative_parallax_bias`) correction is applied.
+
+    python mw_disc_filter.py --plan
+    python mw_disc_filter.py --max-partitions 2 --stats-json /tmp/dr4_sample.json
+
+Safety rule: the CLI refuses a full-catalogue read without `--full-run` (~2.0
+billion rows, estimated 86 GB of range reads (measured 41 to 43 bytes per row
+on two live partitions); start only after operator
+approval of time and cost). This tooling ships in no web bundle and builds
+nothing user-visible; sampling, cells, mask, and packs are later PRs not in
+this module. Gaia data are CC BY-NC 3.0 IGO, so any public use is on hold until
+Cara decides the license question.
+
 ## Known gaps
 
 - HATS `--deep` and the upload path have only run on small test data with mocked R2. No full deep run and no real HATS upload yet (only mocked R2 and local tests).
