@@ -15,8 +15,11 @@ import json
 import math
 import os
 import sys
+import tempfile
 import time
+from collections import deque
 from collections.abc import Callable, Sequence
+from concurrent.futures import ThreadPoolExecutor
 from typing import Any
 
 import numpy as np
@@ -384,21 +387,32 @@ def run(
     columns: Sequence[str],
     workers: int = 8,
     progress: Callable[[str], None] | None = None,
+    partition_workers: int = 1,
+    on_records: Callable[[np.ndarray, dict[str, Any]], None] | None = None,
     **cuts: float,
 ) -> dict[str, Any]:
-    """Run the disc filter sequentially over partitions, retaining only counts."""
+    """Run the disc filter over partitions sequentially or with bounded concurrency."""
+    if partition_workers < 1:
+        raise ValueError("partition_workers must be >= 1")
+
+    t0 = time.monotonic()
     merged = _empty_counts()
     total_bytes = 0
     total_requests = 0
     total_seconds = 0.0
     n_total = len(partitions)
 
-    for idx, (order, npix) in enumerate(partitions, start=1):
-        url = hats.partition_url(order, npix, base)
-        records, counts, net = process_partition(
-            url, columns, workers=workers, **cuts
-        )
-        del records
+    def _consume(
+        idx: int,
+        order: int,
+        npix: int,
+        records: np.ndarray,
+        counts: dict[str, Any],
+        net: dict[str, int | float],
+    ) -> None:
+        nonlocal merged, total_bytes, total_requests, total_seconds
+        if on_records is not None:
+            on_records(records, counts)
         merged = merge_counts(merged, counts)
         total_bytes += int(net["bytes"])
         total_requests += int(net["requests"])
@@ -410,22 +424,86 @@ def run(
                 f"bytes={net['bytes']} s={net['seconds']:.2f}"
             )
 
+    if partition_workers == 1:
+        for idx, (order, npix) in enumerate(partitions, start=1):
+            url = hats.partition_url(order, npix, base)
+            records, counts, net = process_partition(
+                url, columns, workers=workers, **cuts
+            )
+            _consume(idx, order, npix, records, counts, net)
+            del records
+    else:
+        part_iter = iter(enumerate(partitions, start=1))
+        in_flight: deque[tuple[int, int, int, Any]] = deque()
+        executor = ThreadPoolExecutor(max_workers=partition_workers)
+        try:
+            for _ in range(partition_workers):
+                item = next(part_iter, None)
+                if item is None:
+                    break
+                idx, (order, npix) = item
+                url = hats.partition_url(order, npix, base)
+                fut = executor.submit(
+                    process_partition, url, columns, workers=workers, **cuts
+                )
+                in_flight.append((idx, order, npix, fut))
+
+            while in_flight:
+                idx, order, npix, fut = in_flight.popleft()
+                records, counts, net = fut.result()
+                _consume(idx, order, npix, records, counts, net)
+                del records
+                item = next(part_iter, None)
+                if item is not None:
+                    next_idx, (next_order, next_npix) = item
+                    next_url = hats.partition_url(next_order, next_npix, base)
+                    next_fut = executor.submit(
+                        process_partition,
+                        next_url,
+                        columns,
+                        workers=workers,
+                        **cuts,
+                    )
+                    in_flight.append((next_idx, next_order, next_npix, next_fut))
+        except BaseException:
+            executor.shutdown(wait=True, cancel_futures=True)
+            raise
+        else:
+            executor.shutdown(wait=True)
+
     return {
         "counts": merged,
         "n_partitions": n_total,
         "bytes": total_bytes,
         "requests": total_requests,
         "seconds": total_seconds,
+        "wall_seconds": round(time.monotonic() - t0, 3),
+        "partition_workers": partition_workers,
     }
 
 
-def _write_json_atomic(path: str, payload: dict[str, Any]) -> None:
-    """Atomically write indented JSON to path via a sibling temporary file."""
-    tmp_path = f"{path}.tmp"
-    with open(tmp_path, "w", encoding="utf-8") as fh:
-        json.dump(payload, fh, indent=2)
-        fh.write("\n")
+def atomic_write(
+    path: str,
+    write_fn: Callable[[Any], None],
+    mode: str = "wb",
+) -> None:
+    """Atomically write a file via a same-directory temporary file and os.replace."""
+    parent = os.path.dirname(os.path.abspath(path))
+    fd, tmp_path = tempfile.mkstemp(dir=parent, prefix=".", suffix=".tmp")
+    with os.fdopen(fd, mode, encoding="utf-8" if "b" not in mode else None) as fh:
+        write_fn(fh)
+        fh.flush()
+        os.fsync(fh.fileno())
     os.replace(tmp_path, path)
+
+
+def _write_json_atomic(path: str, payload: dict[str, Any]) -> None:
+    """Atomically write indented JSON to path via atomic_write."""
+    atomic_write(
+        path,
+        lambda fh: (json.dump(payload, fh, indent=2), fh.write("\n")),
+        mode="w",
+    )
 
 
 def _build_parser() -> argparse.ArgumentParser:
@@ -441,6 +519,7 @@ def _build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--ruwe-max", type=float, default=RUWE_MAX)
     parser.add_argument("--z-max-kpc", type=float, default=Z_MAX_KPC)
     parser.add_argument("--workers", type=int, default=8)
+    parser.add_argument("--partition-workers", type=int, default=1)
     parser.add_argument("--stats-json", default=None)
     parser.add_argument("--plan", action="store_true")
     parser.add_argument("--full-run", action="store_true")
@@ -453,6 +532,10 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     if args.partition_stride < 1:
         print("error: --partition-stride must be >= 1", file=sys.stderr)
+        return 2
+
+    if args.partition_workers < 1:
+        print("error: --partition-workers must be >= 1", file=sys.stderr)
         return 2
 
     est_bytes = DR4_GAIA_SOURCE_ROWS * EST_BYTES_PER_ROW
@@ -500,6 +583,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             selected,
             columns,
             workers=args.workers,
+            partition_workers=args.partition_workers,
             progress=lambda line: print(line, file=sys.stderr),
             poe_min=args.poe_min,
             ruwe_max=args.ruwe_max,

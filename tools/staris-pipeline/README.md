@@ -117,6 +117,20 @@ nothing user-visible; sampling, cells, mask, and packs are later PRs not in
 this module. Gaia data are CC BY-NC 3.0 IGO, so any public use is on hold until
 Cara decides the license question.
 
+## Gaia DR4 disc sampler (mw_disc_sample.py, Layer 1 PR-2)
+
+Bins filtered Gaia DR4 disc stars into 250 pc heliocentric X,Y cells (+-20 kpc,
+160x160) with hash-uniform bottom-k per cell at a 100,000 stars/kpc2 density cap
+(k = 6,250). Keeps exact per-cell counts for the PR-3 mask, inverse-sampling
+weights, and 6 nested levels, with parallel partition reads (`--partition-workers`).
+
+    python mw_disc_sample.py --partition-stride 100 --max-partitions 25 --out-npz /tmp/dr4_disc_sample.npz
+
+Uses the same full-read refusal rule (`--max-partitions` or `--full-run`). Output
+is an `.npz` outside git (no data in the repo); this tooling ships in no web
+bundle, and Gaia CC BY-NC 3.0 IGO means public use is on hold. Packs, index, and
+mask are later PRs.
+
 ## Known gaps
 
 - HATS `--deep` and the upload path have only run on small test data with mocked R2. No full deep run and no real HATS upload yet (only mocked R2 and local tests).
