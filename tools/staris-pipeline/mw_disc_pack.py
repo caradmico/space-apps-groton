@@ -302,7 +302,7 @@ def build_packs(
     return index_doc
 
 
-def readback_pack_dir(out_dir, loaded=None) -> dict:
+def verify_pack_dir(out_dir, loaded=None) -> dict:
     out_path = Path(out_dir)
     index_path = out_path / INDEX_NAME
     if not index_path.is_file():
@@ -506,7 +506,7 @@ def readback_pack_dir(out_dir, loaded=None) -> dict:
     }
 
 
-def _refuse_out_dir(out_dir: str | Path) -> str | None:
+def _refuse_out_dir(out_dir) -> str | None:
     """Return an error string if out_dir is inside the git repo or non-empty."""
     repo_root = Path(__file__).resolve().parents[2]
     target = Path(out_dir).resolve()
@@ -526,7 +526,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--in-npz", required=True, help="Input sample NPZ path")
     parser.add_argument("--out-dir", required=True, help="Output directory outside repo")
     parser.add_argument("--build-id", default="", help="Build identifier string")
-    parser.add_argument("--no-readback", action="store_true", help="Skip post-write readback check")
+    parser.add_argument("--no-verify", action="store_true", help="Skip post-write verification")
     args = parser.parse_args(argv)
 
     refusal = _refuse_out_dir(args.out_dir)
@@ -542,9 +542,9 @@ def main(argv: list[str] | None = None) -> int:
                 f"warning: dropped {index_doc['n_dropped_nonfinite']} rows with non-finite ra/dec/mag",
                 file=sys.stderr,
             )
-        readback_report = None
-        if not args.no_readback:
-            readback_report = readback_pack_dir(args.out_dir, loaded)
+        verify_report = None
+        if not args.no_verify:
+            verify_report = verify_pack_dir(args.out_dir, loaded)
     except (PackError, OSError, ValueError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
@@ -561,7 +561,7 @@ def main(argv: list[str] | None = None) -> int:
         "max_pack_bytes": totals["max_pack_bytes"],
         "n_occupied_cells": totals["n_occupied_cells"],
         "levels": index_doc["levels"],
-        "readback": readback_report,
+        "verify": verify_report,
     }
     print(json.dumps(summary, sort_keys=True))
     return 0

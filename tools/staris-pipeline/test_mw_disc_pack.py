@@ -50,13 +50,13 @@ def make_npz(path: Path, n: int = 3000, seed: int = 7, nan_mag: int = 0) -> np.n
     return sample
 
 
-def test_round_trip_and_readback(tmp_path: Path) -> None:
+def test_round_trip_and_verify(tmp_path: Path) -> None:
     npz = tmp_path / "sample.npz"
     make_npz(npz, n=2400)
     loaded = mwp.load_sample(npz)
     out = tmp_path / "out"
     index = mwp.build_packs(loaded, out, build_id="test-rt")
-    ver = mwp.readback_pack_dir(out, loaded)
+    ver = mwp.verify_pack_dir(out, loaded)
     assert ver["ok"] is True
     assert index["totals"]["n_stars"] == 2400
     assert sum(lv["n_stars"] for lv in index["levels"]) == 2400
@@ -185,7 +185,7 @@ def test_max_pack_bytes_enforced(tmp_path: Path) -> None:
         mwp.build_packs(loaded, tmp_path / "out", max_pack_bytes=100)
 
 
-def test_readback_detects_corruption(tmp_path: Path) -> None:
+def test_verify_detects_corruption(tmp_path: Path) -> None:
     npz = tmp_path / "sample.npz"
     make_npz(npz, n=600)
     loaded = mwp.load_sample(npz)
@@ -196,7 +196,7 @@ def test_readback_detects_corruption(tmp_path: Path) -> None:
     orig[-1] ^= 0xFF
     pack_file.write_bytes(bytes(orig))
     with pytest.raises(mwp.PackError, match="sha256"):
-        mwp.readback_pack_dir(out)
+        mwp.verify_pack_dir(out)
     orig[-1] ^= 0xFF
     pack_file.write_bytes(bytes(orig))
     cells_file = out / mwp.CELLS_NAME
@@ -204,7 +204,7 @@ def test_readback_detects_corruption(tmp_path: Path) -> None:
     cbytes[0] ^= 0xFF
     cells_file.write_bytes(bytes(cbytes))
     with pytest.raises(mwp.PackError, match="sha256"):
-        mwp.readback_pack_dir(out)
+        mwp.verify_pack_dir(out)
 
 
 def test_cli_end_to_end(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
@@ -214,7 +214,7 @@ def test_cli_end_to_end(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> N
     rc = mwp.main(["--in-npz", str(npz), "--out-dir", str(out), "--build-id", "t"])
     assert rc == 0
     payload = json.loads(capsys.readouterr().out.strip())
-    assert payload["readback"]["ok"] is True
+    assert payload["verify"]["ok"] is True
     assert len(payload["levels"]) == 6
     rc2 = mwp.main(["--in-npz", str(npz), "--out-dir", str(out), "--build-id", "t"])
     assert rc2 == 2
