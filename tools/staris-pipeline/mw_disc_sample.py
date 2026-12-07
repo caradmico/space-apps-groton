@@ -392,7 +392,14 @@ def main(argv: list[str] | None = None) -> int:
         "k_per_cell": info["k_per_cell"],
         "density_cap": info["density_cap"],
         "level_cumulative": info["level_cumulative"],
+        "duplicates_detected": info["n_dup_dropped"] > 0,
     }
+    if summary["duplicates_detected"]:
+        print(
+            f"warning: {info['n_dup_dropped']} duplicate source_id row(s) dropped from the sample "
+            "(they are still counted in the cell totals); partitions should be disjoint",
+            file=sys.stderr,
+        )
     if args.stats_json is not None:
         mwf._write_json_atomic(args.stats_json, summary)
 

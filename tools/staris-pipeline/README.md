@@ -107,7 +107,7 @@ Galactic `xyz` kpc). It reports counts only and writes no data; no parallax
 zero-point (`tentative_parallax_bias`) correction is applied.
 
     python mw_disc_filter.py --plan
-    python mw_disc_filter.py --max-partitions 2 --stats-json /tmp/dr4_sample.json
+    python mw_disc_filter.py --max-partitions 2 --stats-json /workspace/gaia-dr4-pr1/work/dr4_sample.json
 
 Safety rule: the CLI refuses a full-catalogue read without `--full-run` (~2.0
 billion rows, estimated 86 GB of range reads (measured 41 to 43 bytes per row
@@ -124,12 +124,27 @@ Bins filtered Gaia DR4 disc stars into 250 pc heliocentric X,Y cells (+-20 kpc,
 (k = 6,250). Keeps exact per-cell counts for the PR-3 mask, inverse-sampling
 weights, and 6 nested levels, with parallel partition reads (`--partition-workers`).
 
-    python mw_disc_sample.py --partition-stride 100 --max-partitions 25 --out-npz /tmp/dr4_disc_sample.npz
+    python mw_disc_sample.py --partition-stride 100 --max-partitions 25 --out-npz /workspace/gaia-dr4-pr1/work/dr4_disc_sample.npz
 
 Uses the same full-read refusal rule (`--max-partitions` or `--full-run`). Output
 is an `.npz` outside git (no data in the repo); this tooling ships in no web
 bundle, and Gaia CC BY-NC 3.0 IGO means public use is on hold. Packs, index, and
 mask are later PRs.
+
+## Gaia DR4 disc packs (mw_disc_pack.py, Layer 1 PR-2b)
+
+`mw_disc_pack.py` converts a sampler `.npz` into 10-byte Q10 star records inside `G1BK` pack files, writing one pack per LOD level (0..5) per occupied 4 kpc × 4 kpc XY tile (16 × 16 cells of 250 pc each); each pack holds only the stars added at its own level.
+Alongside the packs (named like `L5_y04_x05.g1b`, in the output directory root) it writes `cells.bin` (little-endian `uint32` grids: raw reliable counts, then kept counts, so a viewer can derive each cell's weight and the "N shown of M" figure) and `mw-disc-index.json` with per-level and per-tile counts and byte sizes, SHA-256 digests, a 10 x 10 tile grid of reliable and kept totals, and grid metadata.
+Every run performs a bounded readback check pass (`readback_pack_dir`, one pack in memory at a time) checking file sizes, SHA-256 digests, `G1BK` headers, flag bits, `cells.bin`, and decoded RA/Dec/magnitude/colour/distance accuracy against the input sample.
+Example command:
+
+```
+python mw_disc_pack.py --in-npz /workspace/gaia-dr4-pr1/work/dr4_disc_sample.npz --out-dir /workspace/gaia-dr4-pr1/work/disc-packs
+```
+
+The tool refuses any `--out-dir` that lies inside the git repository or is non-empty, keeping all generated packs outside git; nothing is shipped in any web bundle. The index records the CC BY-NC 3.0 IGO license and a `public_use` text saying public use is on hold until Cara decides the license question.
+
+Measured on the full Gaia DR4 sample (13.1M stars, 6 levels): 337 packs, 91 MB total (about 7.1 bytes per star), largest pack 8.3 MB, readback check passed. This is larger than the 60 MB the spec estimated, and level 0 holds 24,662 stars (per-cell ceilings) rather than 12.8k.
 
 ## Known gaps
 

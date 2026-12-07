@@ -244,3 +244,28 @@ def test_cli_end_to_end(dr4_server, tmp_path, capsys, monkeypatch) -> None:
     monkeypatch.setattr(hats, "MAX_ATTEMPTS", 1)
     assert mws.main(["--hats-base", dr4_server[0] + "/nope/", "--full-run"]) == 1
     assert "error:" in capsys.readouterr().err
+
+
+def test_duplicate_warning_and_flag(dr4_server, tmp_path, capsys) -> None:
+    import shutil
+
+    url, base_dir, _tables = dr4_server
+    base = url + "/"
+    clean_stats = tmp_path / "clean.json"
+    assert mws.main(["--hats-base", base, "--full-run", "--partition-workers", "1",
+                     "--workers", "1", "--stats-json", str(clean_stats)]) == 0
+    captured = capsys.readouterr()
+    assert "duplicate" not in captured.err
+    clean = json.loads(clean_stats.read_text())
+    assert clean["duplicates_detected"] is False and clean["n_dup_dropped"] == 0
+
+    part_dir = base_dir / "dataset" / "Norder=2" / "Dir=0"
+    shutil.copy(part_dir / "Npix=0.parquet", part_dir / "Npix=1.parquet")
+    dup_stats = tmp_path / "dup.json"
+    assert mws.main(["--hats-base", base, "--full-run", "--partition-workers", "2",
+                     "--workers", "1", "--stats-json", str(dup_stats)]) == 0
+    captured = capsys.readouterr()
+    assert "warning:" in captured.err and "duplicate" in captured.err
+    dup = json.loads(dup_stats.read_text())
+    assert dup["duplicates_detected"] is True and dup["n_dup_dropped"] > 0
+    assert json.loads(captured.out)["duplicates_detected"] is True
