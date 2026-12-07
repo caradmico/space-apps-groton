@@ -42,3 +42,21 @@ next-env.d.ts
 
 __pycache__/
 *.pyc
+
+# Gaia DR4 disc pipeline outputs (tools/staris-pipeline mw_disc_filter, mw_disc_sample, mw_disc_pack).
+# Offline data products; CC BY-NC 3.0 IGO, never committed. Patterns are narrow on purpose:
+# the repo tracks many *.bin, *.pack and *.json files, so none of those extensions are ignored wholesale.
+# pack files, pack index and cell grid written by mw_disc_pack.py
+*.g1b
+mw-disc-index.json
+cells.bin
+# default and documented output directories for packs
+disc-packs/
+disc-packs-*/
+# sampler npz output and the filter / sampler stats json (documented names use the dr4_ prefix)
+*.npz
+dr4_*.json
+# a full-read work dir
+fullrun/
+# atomic_write temp files left by an interrupted run
+.*.tmp
