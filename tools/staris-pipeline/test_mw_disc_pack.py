@@ -219,3 +219,122 @@ def test_cli_end_to_end(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> N
     rc2 = mwp.main(["--in-npz", str(npz), "--out-dir", str(out), "--build-id", "t"])
     assert rc2 == 2
     assert "error:" in capsys.readouterr().err
+
+
+def test_build_packs_refuses_repo_and_non_empty(tmp_path: Path) -> None:
+    npz = tmp_path / "sample.npz"
+    make_npz(npz, n=120)
+    loaded = mwp.load_sample(npz)
+
+    repo_root = Path(mwp.__file__).resolve().parents[2]
+    inside = repo_root / "zz_lib_not_created"
+    with pytest.raises(mwp.PackError, match="repository root"):
+        mwp.build_packs(loaded, inside)
+    assert not inside.exists()
+
+    non_empty = tmp_path / "non_empty"
+    non_empty.mkdir()
+    (non_empty / "existing.txt").write_text("x", encoding="utf-8")
+    with pytest.raises(mwp.PackError, match="not empty"):
+        mwp.build_packs(loaded, non_empty)
+
+
+@pytest.mark.parametrize(
+    "bad_name",
+    [
+        "../escape.g1b",
+        "..",
+        "/etc/passwd",
+        "sub/pack.g1b",
+        "sub\\pack.g1b",
+    ],
+)
+def test_verify_rejects_unsafe_index_filenames(tmp_path: Path, bad_name: str) -> None:
+    npz = tmp_path / "sample.npz"
+    make_npz(npz, n=300)
+    loaded = mwp.load_sample(npz)
+    out = tmp_path / "out"
+    index = mwp.build_packs(loaded, out)
+    index_path = out / mwp.INDEX_NAME
+
+    bad_tile_index = json.loads(json.dumps(index))
+    bad_tile_index["tiles"][0]["file"] = bad_name
+    index_path.write_text(json.dumps(bad_tile_index), encoding="utf-8")
+    with pytest.raises(mwp.PackError, match="unsafe pack filename"):
+        mwp.verify_pack_dir(out)
+
+    bad_cells_index = json.loads(json.dumps(index))
+    bad_cells_index["cells"]["file"] = bad_name
+    index_path.write_text(json.dumps(bad_cells_index), encoding="utf-8")
+    with pytest.raises(mwp.PackError, match="unsafe cells filename"):
+        mwp.verify_pack_dir(out)
+
+
+def test_verify_rejects_absolute_path_to_existing_file(tmp_path: Path) -> None:
+    npz = tmp_path / "sample.npz"
+    make_npz(npz, n=300)
+    loaded = mwp.load_sample(npz)
+    out = tmp_path / "out"
+    index = mwp.build_packs(loaded, out)
+    pack_path = out / index["tiles"][0]["file"]
+    outside_copy = tmp_path / "outside.g1b"
+    outside_copy.write_bytes(pack_path.read_bytes())
+
+    bad_index = json.loads(json.dumps(index))
+    bad_index["tiles"][0]["file"] = str(outside_copy.resolve())
+    (out / mwp.INDEX_NAME).write_text(json.dumps(bad_index), encoding="utf-8")
+    with pytest.raises(mwp.PackError, match="unsafe pack filename"):
+        mwp.verify_pack_dir(out)
+
+
+def test_verify_rejects_symlinks(tmp_path: Path) -> None:
+    npz = tmp_path / "sample.npz"
+    make_npz(npz, n=300)
+    loaded = mwp.load_sample(npz)
+    out = tmp_path / "out"
+    index = mwp.build_packs(loaded, out)
+
+    # Pack file symlink pointing to valid copy outside out_dir
+    pack_path = out / index["tiles"][0]["file"]
+    pack_copy = tmp_path / "pack_copy.g1b"
+    pack_copy.write_bytes(pack_path.read_bytes())
+    pack_path.unlink()
+    pack_path.symlink_to(pack_copy)
+    with pytest.raises(mwp.PackError, match="symlink"):
+        mwp.verify_pack_dir(out)
+    pack_path.unlink()
+    pack_path.write_bytes(pack_copy.read_bytes())
+
+    # cells.bin symlink pointing to valid copy outside out_dir
+    cells_path = out / mwp.CELLS_NAME
+    cells_copy = tmp_path / "cells_copy.bin"
+    cells_copy.write_bytes(cells_path.read_bytes())
+    cells_path.unlink()
+    cells_path.symlink_to(cells_copy)
+    with pytest.raises(mwp.PackError, match="symlink"):
+        mwp.verify_pack_dir(out)
+    cells_path.unlink()
+    cells_path.write_bytes(cells_copy.read_bytes())
+
+    # index symlink pointing to valid copy outside out_dir
+    index_path = out / mwp.INDEX_NAME
+    index_copy = tmp_path / "index_copy.json"
+    index_copy.write_bytes(index_path.read_bytes())
+    index_path.unlink()
+    index_path.symlink_to(index_copy)
+    with pytest.raises(mwp.PackError, match="symlink"):
+        mwp.verify_pack_dir(out)
+
+
+def test_atomic_write_cleans_up_temp_file_on_failure(tmp_path: Path) -> None:
+    target = tmp_path / "out.bin"
+
+    def boom(f) -> None:
+        f.write(b"partial")
+        raise RuntimeError("write failed")
+
+    with pytest.raises(RuntimeError, match="write failed"):
+        mwp.atomic_write(target, boom, mode="wb")
+
+    assert not target.exists()
+    assert list(tmp_path.iterdir()) == []

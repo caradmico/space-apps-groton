@@ -1,0 +1,4 @@
+# Generated Gaia DR4 disc pack outputs (no public Gaia output while license is pending)
+*.g1b
+cells.bin
+mw-disc-index.json

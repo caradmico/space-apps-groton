@@ -10,16 +10,18 @@ Tiling and G1BK container convention:
 from __future__ import annotations
 
 import argparse
+import errno
 import hashlib
 import json
 import os
 from pathlib import Path
+import stat
 import sys
+import tempfile
 from typing import Any
 
 import numpy as np
 
-import mw_disc_filter as mwf
 import mw_disc_sample as mws
 import pyramid
 import tap
@@ -50,8 +52,38 @@ class PackError(ValueError):
     """Raised when input sample data or resulting packs violate invariants."""
 
 
+def atomic_write(path: str | Path, writer, mode: str = "wb") -> None:
+    """Atomically write to path, cleaning up the temporary file on any failure."""
+    target = Path(path)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(
+        prefix=f".{target.name}.",
+        suffix=".tmp",
+        dir=str(target.parent),
+    )
+    replaced = False
+    try:
+        try:
+            f = os.fdopen(fd, mode)
+        except Exception:
+            os.close(fd)
+            raise
+        with f:
+            writer(f)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp_name, target)
+        replaced = True
+    finally:
+        if not replaced:
+            try:
+                os.unlink(tmp_name)
+            except OSError:
+                pass
+
+
 def _write_bytes(path: str | Path, data: bytes) -> None:
-    mwf.atomic_write(path, lambda f: f.write(data), mode="wb")
+    atomic_write(path, lambda f: f.write(data), mode="wb")
 
 
 def load_sample(path: str | Path) -> dict[str, Any]:
@@ -109,6 +141,9 @@ def build_packs(
     max_pack_bytes: int | None = None,
 ) -> dict[str, Any]:
     """Encode Q10 tile packs, cells.bin, and mw-disc-index.json into out_dir."""
+    refusal = _refuse_out_dir(out_dir)
+    if refusal is not None:
+        raise PackError(refusal)
     limit = MAX_PACK_BYTES if max_pack_bytes is None else int(max_pack_bytes)
     out_path = Path(out_dir)
     os.makedirs(out_path, exist_ok=True)
@@ -302,20 +337,60 @@ def build_packs(
     return index_doc
 
 
+def _safe_pack_member(out_path: Path, name: Any, label: str) -> Path:
+    """Validate that name is a safe bare filename inside out_path."""
+    if not isinstance(name, str) or not name:
+        raise PackError(f"unsafe {label} filename: {name!r}")
+    if "\x00" in name or name in (".", ".."):
+        raise PackError(f"unsafe {label} filename: {name!r}")
+    if "/" in name or "\\" in name or os.sep in name or (os.altsep and os.altsep in name):
+        raise PackError(f"unsafe {label} filename: {name!r}")
+    p = Path(name)
+    if p.is_absolute() or os.path.isabs(name) or p.parts != (name,) or p.name != name:
+        raise PackError(f"unsafe {label} filename: {name!r}")
+    member = out_path / name
+    if member.is_symlink():
+        raise PackError(f"refusing to follow symlink for {label}: {member}")
+    out_resolved = out_path.resolve(strict=True)
+    if member.parent.resolve(strict=True) != out_resolved:
+        raise PackError(f"unsafe {label} path outside output directory: {name!r}")
+    return member
+
+
+def _read_regular_file_nofollow(path: Path, label: str) -> bytes:
+    """Read a regular file without following symlinks."""
+    if path.is_symlink():
+        raise PackError(f"refusing to follow symlink for {label}: {path}")
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0)
+    try:
+        fd = os.open(path, flags)
+    except OSError as exc:
+        if exc.errno == errno.ELOOP:
+            raise PackError(f"refusing to follow symlink for {label}: {path}") from exc
+        if exc.errno == errno.ENOENT:
+            raise PackError(f"{label} file missing: {path}") from exc
+        raise PackError(f"cannot read {label} file {path}: {exc}") from exc
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            raise PackError(f"{label} is not a regular file: {path}")
+    except Exception:
+        os.close(fd)
+        raise
+    with os.fdopen(fd, "rb") as f:
+        return f.read()
+
+
 def verify_pack_dir(out_dir, loaded=None) -> dict:
     out_path = Path(out_dir)
     index_path = out_path / INDEX_NAME
-    if not index_path.is_file():
-        raise PackError(f"index file missing: {index_path}")
-    index = json.loads(index_path.read_text(encoding="utf-8"))
+    index = json.loads(_read_regular_file_nofollow(index_path, "index").decode("utf-8"))
     if index.get("format") != FORMAT_ID:
         raise PackError(f"index format mismatch: {index.get('format')!r}")
 
     cells_info = index["cells"]
-    cells_path = out_path / cells_info["file"]
-    if not cells_path.is_file():
-        raise PackError(f"cells file missing: {cells_path}")
-    cells_buf = cells_path.read_bytes()
+    cells_path = _safe_pack_member(out_path, cells_info.get("file"), "cells")
+    cells_buf = _read_regular_file_nofollow(cells_path, "cells")
     if len(cells_buf) != int(cells_info["bytes"]):
         raise PackError("cells.bin byte count mismatch")
     if hashlib.sha256(cells_buf).hexdigest() != cells_info["sha256"]:
@@ -392,10 +467,8 @@ def verify_pack_dir(out_dir, loaded=None) -> dict:
         ty_i = int(tile["ty"])
         tx_i = int(tile["tx"])
         seen_keys.add((level, ty_i, tx_i))
-        pack_path = out_path / tile["file"]
-        if not pack_path.is_file():
-            raise PackError(f"pack file missing: {pack_path}")
-        buf = pack_path.read_bytes()
+        pack_path = _safe_pack_member(out_path, tile.get("file"), "pack")
+        buf = _read_regular_file_nofollow(pack_path, "pack")
         if len(buf) != int(tile["bytes"]):
             raise PackError(f"pack byte size mismatch for {tile['file']}")
         if len(buf) > MAX_PACK_BYTES:
