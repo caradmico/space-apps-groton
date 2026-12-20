@@ -402,7 +402,7 @@ const starsReady = new Promise((resolve) => {
 });
 let overlayApi = null;
 let overlayApiPromise = null;
-const overlayWant = { frb: false, exo: false };
+const overlayWant = { frb: false, exo: false, bh: false };
 let overlayChain = Promise.resolve();
 const trace = {
   firstFrameMs: 0,
@@ -2914,7 +2914,9 @@ function markFallbackFar(far) {
 }
 
 function overlayInput(id) {
-  return document.getElementById(id === "frb" ? "frb-toggle" : "exo-toggle");
+  return document.getElementById(
+    id === "frb" ? "frb-toggle" : id === "bh" ? "bh-toggle" : "exo-toggle"
+  );
 }
 
 function ensureOverlayApi() {
@@ -2959,7 +2961,7 @@ function queueOverlay(id, on) {
 }
 
 function bindOverlayToggles() {
-  for (const id of ["frb", "exo"]) {
+  for (const id of ["frb", "exo", "bh"]) {
     const input = overlayInput(id);
     if (!input) continue;
     input.addEventListener("change", () => {
