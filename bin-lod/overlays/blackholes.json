@@ -1,0 +1,8 @@
+[
+  {"name":"Gaia BH1","ra_deg":262.171236,"dec_deg":-0.580979,"mass_msun":9.27,"mass_label":"9.27 solar masses","source":"Wikipedia Gaia BH1 infobox; El-Badry et al. 2023 MNRAS"},
+  {"name":"Gaia BH2","ra_deg":207.569783,"dec_deg":-59.238981,"mass_msun":8.94,"mass_label":"8.94 solar masses","source":"Wikipedia Gaia BH2 infobox"},
+  {"name":"Gaia BH3","ra_deg":294.827958,"dec_deg":14.931667,"mass_msun":33.08,"mass_label":"33.08 solar masses","source":"Wikipedia Gaia BH3 infobox"},
+  {"name":"Cygnus X-1","ra_deg":299.590316,"dec_deg":35.201607,"mass_msun":21.2,"mass_label":"21.2 solar masses (2021)","source":"Wikipedia Cygnus X-1; 2021 mass estimate 21.2 solar masses"},
+  {"name":"Sagittarius A*","ra_deg":266.416837,"dec_deg":-29.007811,"mass_msun":4297000,"mass_label":"4.297 million solar masses","source":"Wikipedia Sagittarius A* infobox"},
+  {"name":"M87*","ra_deg":187.705931,"dec_deg":12.391123,"mass_msun":6500000000,"mass_label":"6.5 billion solar masses","source":"Event Horizon Telescope Collaboration 2019, arXiv:1906.11243"}
+]

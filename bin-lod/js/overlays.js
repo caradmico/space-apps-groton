@@ -1,5 +1,5 @@
 /**
- * Optional FRB and exoplanet host markers for the BIN LOD viewer.
+ * Optional FRB, exoplanet host, and black hole markers for the BIN LOD viewer.
  *
  * Loaded only after a checkbox is turned on, and only once the star tiles
  * have finished. Positions use the same RA/Dec frame as readStar():
@@ -34,15 +34,25 @@ const fragmentShader = /* glsl */ `
     vec2 uv = gl_PointCoord - vec2(0.5);
     float d = length(uv);
     if (d > 0.5) discard;
-    float disk = smoothstep(0.5, 0.1, d);
-    float ring = smoothstep(0.5, 0.4, d) * smoothstep(0.2, 0.3, d);
-    float alpha = mix(disk, max(disk, ring), step(0.5, vKind));
+    vec3 color = vColor;
+    float alpha;
+    if (vKind > 1.5) {
+      // black hole: dark disk with thin pale ring (NormalBlending only)
+      float disk = smoothstep(0.5, 0.0, d);
+      float ring = smoothstep(0.5, 0.36, d) * smoothstep(0.16, 0.27, d);
+      alpha = max(disk * 0.65, ring);
+      color = mix(vec3(0.0, 0.0, 0.0), vColor, smoothstep(0.2, 0.4, d));
+    } else {
+      float disk = smoothstep(0.5, 0.1, d);
+      float ring = smoothstep(0.5, 0.4, d) * smoothstep(0.2, 0.3, d);
+      alpha = mix(disk, max(disk, ring), step(0.5, vKind));
+    }
     if (alpha < 0.04) discard;
-    gl_FragColor = vec4(vColor, alpha);
+    gl_FragColor = vec4(color, alpha);
   }
 `;
 
-function makeOverlayPoints(pos, col, size, kind, count) {
+function makeOverlayPoints(pos, col, size, kind, count, normalBlend = false) {
   const geo = new THREE.BufferGeometry();
   geo.setAttribute("position", new THREE.BufferAttribute(pos, 3));
   geo.setAttribute("color", new THREE.BufferAttribute(col, 3));
@@ -57,7 +67,7 @@ function makeOverlayPoints(pos, col, size, kind, count) {
     transparent: true,
     depthWrite: false,
     depthTest: true,
-    blending: THREE.AdditiveBlending,
+    blending: normalBlend ? THREE.NormalBlending : THREE.AdditiveBlending,
     fog: false,
   });
   const points = new THREE.Points(geo, material);
@@ -111,6 +121,20 @@ export function installOverlays(deps) {
       id: "exo",
       url: "overlays/exoplanets.json",
       label: "Exoplanet hosts",
+      wanted: false,
+      loading: false,
+      items: null,
+      points: null,
+      count: 0,
+      repeaters: 0,
+      sky: 0,
+      planets: 0,
+      task: null,
+    },
+    bh: {
+      id: "bh",
+      url: "overlays/blackholes.json",
+      label: "Black holes",
       wanted: false,
       loading: false,
       items: null,
@@ -206,7 +230,7 @@ export function installOverlays(deps) {
           snr: row.snr,
           repeater,
         });
-      } else {
+      } else if (layer.id === "exo") {
         const planets = Array.isArray(row.planets) ? row.planets : [];
         layer.planets += planets.length;
         col[o] = 1;
@@ -226,6 +250,24 @@ export function installOverlays(deps) {
           onSky,
           planets,
         });
+      } else if (layer.id === "bh") {
+        col[o] = 0.95;
+        col[o + 1] = 0.9;
+        col[o + 2] = 1.0;
+        size[w] = 8.5;
+        kind[w] = 2;
+        items.push({
+          layer: "bh",
+          name: String(row.name ?? ""),
+          ra,
+          dec,
+          x: p.x,
+          y: p.y,
+          z: p.z,
+          mass_label: String(row.mass_label ?? ""),
+          source: String(row.source ?? ""),
+          onSky: true,
+        });
       }
       w += 1;
     }
@@ -235,7 +277,7 @@ export function installOverlays(deps) {
     const colA = w === n ? col : col.slice(0, w * 3);
     const sizeA = w === n ? size : size.slice(0, w);
     const kindA = w === n ? kind : kind.slice(0, w);
-    layer.points = makeOverlayPoints(posA, colA, sizeA, kindA, w);
+    layer.points = makeOverlayPoints(posA, colA, sizeA, kindA, w, layer.id === "bh");
   }
 
   function load(layer) {
@@ -302,6 +344,13 @@ export function installOverlays(deps) {
         `<div class="tip-meta">DM ${fmt(item.dm, 2)} pc cm⁻³ · SNR ${fmt(item.snr, 2)}</div>${rep}`
       );
     }
+    if (item.layer === "bh") {
+      return (
+        `<strong>${deps.escapeHtml(item.name)}</strong>${sky}` +
+        `<div class="tip-meta">${deps.escapeHtml(item.mass_label)}</div>` +
+        `<div class="tip-meta">${deps.escapeHtml(item.source)}</div>`
+      );
+    }
     const dist = item.onSky ? "Distance unknown · sky sphere" : `${fmt(item.dist, 2)} pc`;
     const n = item.planets.length;
     const list = item.planets.map((planet) => `<li>${planetLine(planet)}</li>`).join("");
@@ -345,7 +394,7 @@ export function installOverlays(deps) {
     const pxScale = rect.height / (2 * Math.tan((camera.fov * DEG2RAD) / 2));
     let best = null;
     let bestPx = 18;
-    for (const layer of [layers.frb, layers.exo]) {
+    for (const layer of [layers.frb, layers.exo, layers.bh]) {
       if (!layer.points || !layer.points.visible || !layer.items) continue;
       const items = layer.items;
       for (let i = 0; i < items.length; i++) {
@@ -422,7 +471,7 @@ export function installOverlays(deps) {
     ctx.camera = camera;
     ctx.renderer = renderer;
     bindPointers();
-    for (const layer of [layers.frb, layers.exo]) {
+    for (const layer of [layers.frb, layers.exo, layers.bh]) {
       if (layer.points && !layer.points.parent) scene.add(layer.points);
     }
   }
@@ -471,6 +520,10 @@ export function installOverlays(deps) {
       const sky = layers.exo.sky ? `, ${layers.exo.sky.toLocaleString()} without a distance on the sky sphere` : "";
       parts.push(`Exoplanet hosts ${layers.exo.count.toLocaleString()}${sky}`);
     }
+    if (layers.bh.loading) parts.push("Loading black holes…");
+    else if (drawn(layers.bh) > 0) {
+      parts.push(`Black holes ${layers.bh.count.toLocaleString()}`);
+    }
     if (overlayError) parts.push(deps.escapeHtml(overlayError));
     return parts.length ? `<br>${parts.join("<br>")}` : "";
   }
@@ -504,10 +557,13 @@ export function installOverlays(deps) {
     return {
       frbDrawn: drawn(layers.frb),
       exoDrawn: drawn(layers.exo),
+      bhDrawn: drawn(layers.bh),
       frbLoaded: !!layers.frb.items,
       exoLoaded: !!layers.exo.items,
+      bhLoaded: !!layers.bh.items,
       frbCount: layers.frb.count,
       exoCount: layers.exo.count,
+      bhCount: layers.bh.count,
       frbRepeaters: layers.frb.repeaters,
       exoSky: layers.exo.sky,
       exoPlanets: layers.exo.planets,
